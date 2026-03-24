@@ -7,6 +7,6 @@ fn main() {
     
     let mut lexer = Lexer::new(src_bytes);
     for tok in lexer.tokens() {
-        println!("{}", tok);
+        println!("{:?}", tok);
     }
 }
