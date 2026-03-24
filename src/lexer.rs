@@ -25,6 +25,8 @@ pub enum Operator {
     Slash,
     Percent,
 
+    Not,
+
     Eq,
     EqEq,
     NotEq,
@@ -37,8 +39,6 @@ pub enum Operator {
     Or,
     AndAnd,
     OrOr,
-
-    Assign,
 }
 
 #[derive(Debug, PartialEq)]
@@ -106,6 +106,18 @@ impl<'src> Lexer<'src> {
 
     }
 
+    pub fn tokens(&mut self) -> Vec<Token> {
+        let mut tokens = Vec::new();
+        loop {
+            match self.next_token() {
+                Ok(Token::Eof) | Err(_) => break,
+                Ok(tok) => tokens.push(tok),
+            }
+        }
+
+        tokens
+    }
+
     // Move to next char and return it
     fn bump(&mut self) -> Option<char> {
         if let Some(c) = self.current {
@@ -117,8 +129,10 @@ impl<'src> Lexer<'src> {
             }
         }
         self.current = self.chars.next();
+        self.peeked = None;
         self.current
     }
+
     fn peek(&mut self) -> Option<char> {
         if (self.peeked.is_none()) {
             self.peeked = self.chars.clone().next();
@@ -129,10 +143,26 @@ impl<'src> Lexer<'src> {
 
     pub fn next_token(&mut self) -> LexResult<Token> {
         self.skip_whitespace_and_comments();
+
+        if let Some(tok) = self.lex_ident_or_keyword() {
+            return Ok(tok);
+        }
+
+        if let Some(tok) = self.lex_number() {
+            return Ok(tok);
+        }
+
+        if let Some(tok) = self.lex_op() {
+            return Ok(tok);
+        }
+
+        if let Some(tok) = self.lex_punct() {
+            return Ok(tok);
+        }
+
         match self.current {
-            Some(c) if c.is_alphabetic() || c == '_' => Ok(self.lex_ident_or_keyword()),
-            Some(c) if c.is_numeric() => self.lex_number(),
-            _ => self.lex_op_or_punct(),
+            Some(c) => Err(LexError::InvalidChar { c, line: self.position.line, column: self.position.column }),
+            None => Ok(Token::Eof),
         }
     }
 
@@ -174,8 +204,7 @@ impl<'src> Lexer<'src> {
         }
     }
 
-    fn lex_ident_or_keyword(&mut self) -> LexResult<Token> {
-        let start_pos = self.position.clone();
+    fn lex_ident_or_keyword(&mut self) -> Option<Token> {
         let mut buffer = "".to_string();
 
         loop {
@@ -190,23 +219,18 @@ impl<'src> Lexer<'src> {
         }
 
         if buffer.is_empty() {
-            return Err(LexError::InvalidIdentifier {
-                found_char: self.current,
-                line: start_pos.line,
-                column: start_pos.column,
-            });
+            return None;
         }
 
         match buffer.as_str() {
-            "int" => Ok(Token::Keyword(Keyword::Int)),
-            "return" => Ok(Token::Keyword(Keyword::Return)),
-            "if" => Ok(Token::Keyword(Keyword::If)),
-            _ => Ok(Token::Ident(buffer)),
+            "int" => Some(Token::Keyword(Keyword::Int)),
+            "return" => Some(Token::Keyword(Keyword::Return)),
+            "if" => Some(Token::Keyword(Keyword::If)),
+            _ => Some(Token::Ident(buffer)),
         }
     }
 
-    fn lex_number(&mut self) -> LexResult<Token> {
-        let start_pos = self.position.clone();
+    fn lex_number(&mut self) -> Option<Token> {
         let mut buffer = VecDeque::new();
 
         loop {
@@ -219,6 +243,10 @@ impl<'src> Lexer<'src> {
             }
         }
 
+        if buffer.is_empty() {
+            return None;
+        }
+
         if let Some(next) = self.peek() && next.is_alphabetic() {
             // TODO: THROW SOME ERROR
         }
@@ -226,24 +254,274 @@ impl<'src> Lexer<'src> {
         self.bump();
 
         let mut num: u64 = 0;
-        while (!buffer.is_empty()) {
-            let val = u64::from(buffer.pop_front().unwrap());
-            num += val * 10u64.pow((buffer.len() - 1) as u32);
+        for c in buffer {
+            let digit = c.to_digit(10).unwrap() as u64;
+            num = num * 10 + digit;
         }
 
-        Ok(Token::IntLiteral(num))
+        Some(Token::IntLiteral(num))
     }
 
-    fn lex_op_or_punct(&mut self) -> LexResult<Token> {
-        let start_pos = self.position.clone();
-
-        loop {
-            match self.current {
-                Some(c) if (c == '=' || c == '!' || c == '+')
-                    && (self.peek() == Some('=')) => {
-
+    fn lex_op(&mut self) -> Option<Token> {
+        let op = match self.current {
+            // ==, =
+            Some('=') => {
+                match self.peek() {
+                    Some('=') => {
+                        self.bump();
+                        self.bump();
+                        Some(Operator::EqEq)
+                    },
+                    _ => {
+                        self.bump();
+                        Some(Operator::Eq)
+                    },
                 }
-            }
+            },
+            // !=, !
+            Some('!') => {
+                match self.peek() {
+                    Some('=') =>  {
+                        self.bump();
+                        self.bump();
+                        Some(Operator::NotEq)
+                    },
+                    _ => {
+                        self.bump();
+                        Some(Operator::Not)
+                    },
+                }
+            },
+            // <=, <
+            Some('<') => {
+                match self.peek() {
+                    Some('=') => {
+                        self.bump();
+                        self.bump();
+                        Some(Operator::LtEq)
+                    },
+                    _ => {
+                        self.bump();
+                        Some(Operator::Lt)
+                    },
+                }
+            },
+            // >=, >
+            Some('>') => {
+                match self.peek() {
+                    Some('=') => {
+                        self.bump();
+                        self.bump();
+                        Some(Operator::GtEq)
+                    },
+                    _ => {
+                        self.bump();
+                        Some(Operator::Gt)
+                    },
+                }
+            },
+            // &&, &
+            Some('&') => {
+                match self.peek() {
+                    Some('&') => {
+                        self.bump();
+                        self.bump();
+                        Some(Operator::AndAnd)
+                    },
+                    _ => {
+                        self.bump();
+                        Some(Operator::And)
+                    },
+                }
+            },
+            // ||, |
+            Some('|') => {
+                match self.peek() {
+                    Some('|') => {
+                        self.bump();
+                        self.bump();
+                        Some(Operator::OrOr)
+                    },
+                    _ => {
+                        self.bump();
+                        Some(Operator::Or)
+                    },
+                }
+            },
+            Some('+') => {
+                self.bump();
+                Some(Operator::Plus)
+            },
+            Some('-') => {
+                self.bump();
+                Some(Operator::Minus)
+            },
+            Some('*') => {
+                self.bump();
+                Some(Operator::Star)
+            },
+            Some('/') => {
+                self.bump();
+                Some(Operator::Slash)
+            },
+            Some('%') => {
+                self.bump();
+                Some(Operator::Percent)
+            },
+            _ => None,
+        };
+
+        match op {
+            Some(o) => Some(Token::Operator(o)),
+            None => None,
         }
+    }
+    
+    fn lex_punct(&mut self) -> Option<Token> {
+        let punct = match self.current {
+            Some('(') => {
+                self.bump();
+                Some(Punct::LParen)
+            },
+            Some(')') => {
+                self.bump();
+                Some(Punct::RParen)
+            },
+            Some('{') => {
+                self.bump();
+                Some(Punct::LBrace)
+            },
+            Some('}') => {
+                self.bump();
+                Some(Punct::RBrace)
+            },
+            Some(';') => {
+                self.bump();
+                Some(Punct::Semicolon)
+            },
+            Some(',') => {
+                self.bump();
+                Some(Punct::Comma)
+            },
+            _ => None,
+        };
+
+        match punct {
+            Some(p) => Some(Token::Punct(p)),
+            None => None,
+        }
+    }
+}
+
+
+
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lex_all(src: &str) -> Vec<Token> {
+        let mut lexer = Lexer::new(src);
+
+        lexer.tokens()
+    }
+
+    #[test]
+    fn test_identifiers_and_keywords() {
+        let src = "int foo return if bar _baz";
+        let tokens = lex_all(src);
+
+        assert_eq!(
+            tokens,
+            vec![
+                Token::Keyword(Keyword::Int),
+                Token::Ident("foo".into()),
+                Token::Keyword(Keyword::Return),
+                Token::Keyword(Keyword::If),
+                Token::Ident("bar".into()),
+                Token::Ident("_baz".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_numbers() {
+        let src = "0 123 9999";
+        let tokens = lex_all(src);
+
+        assert_eq!(
+            tokens,
+            vec![
+                Token::IntLiteral(0),
+                Token::IntLiteral(123),
+                Token::IntLiteral(9999),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_operators() {
+        let src = "+ - * / % = == != < <= > >= && & || | !";
+        let tokens = lex_all(src);
+
+        assert_eq!(
+            tokens,
+            vec![
+                Token::Operator(Operator::Plus),
+                Token::Operator(Operator::Minus),
+                Token::Operator(Operator::Star),
+                Token::Operator(Operator::Slash),
+                Token::Operator(Operator::Percent),
+                Token::Operator(Operator::Eq),
+                Token::Operator(Operator::EqEq),
+                Token::Operator(Operator::NotEq),
+                Token::Operator(Operator::Lt),
+                Token::Operator(Operator::LtEq),
+                Token::Operator(Operator::Gt),
+                Token::Operator(Operator::GtEq),
+                Token::Operator(Operator::AndAnd),
+                Token::Operator(Operator::And),
+                Token::Operator(Operator::OrOr),
+                Token::Operator(Operator::Or),
+                Token::Operator(Operator::Not),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_punctuation() {
+        let src = "( ) { } ; ,";
+        let mut lexer = Lexer::new(src);
+
+        let expected = vec![
+            Token::Punct(Punct::LParen),
+            Token::Punct(Punct::RParen),
+            Token::Punct(Punct::LBrace),
+            Token::Punct(Punct::RBrace),
+            Token::Punct(Punct::Semicolon),
+            Token::Punct(Punct::Comma),
+        ];
+
+        let mut tokens = Vec::new();
+        for _ in 0..expected.len() {
+            tokens.push(lexer.next_token().unwrap());
+        }
+
+        assert_eq!(tokens, expected);
+    }
+
+    #[test]
+    fn test_skip_whitespace_and_comments() {
+        let src = "   // comment\n  int /* multi\nline */ x";
+        let tokens = lex_all(src);
+
+        assert_eq!(
+            tokens,
+            vec![
+                Token::Keyword(Keyword::Int),
+                Token::Ident("x".into()),
+            ]
+        );
     }
 }
